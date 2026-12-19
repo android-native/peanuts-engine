@@ -20,7 +20,9 @@ final class ScreenMode {
     static final String[] NAMES = {"Docked: the TV picture, up to 1080p", "Handheld: up to 720p, lighter on the GPU"};
     static final String[] SHORT = {"Docked", "Handheld"};
     /** Title IDs whose profile says op_mode handheld (build.gradle handheldGames) */
-    private static final Set<String> HANDHELD = new HashSet<>(Arrays.asList(BuildConfig.NX_PEANUTS_HANDHELD.split(" ")));
+    private static final Set<String> HANDHELD = BuildConfig.NX_PEANUTS_HANDHELD.trim().isEmpty()
+            ? java.util.Collections.emptySet()
+            : new HashSet<>(Arrays.asList(BuildConfig.NX_PEANUTS_HANDHELD.trim().split("\\s+")));
     /** op_mode handheld: an APK game by HANDHELD, as before; a game a build kit added (not compiled into NX_PEANUTS_HANDHELD) by its index row (Profile.kitHandheld) */
     static boolean handheld(String id) { return HANDHELD.contains(id) || Profile.kitHandheld(id); }
     // The rest of a game's row comes from its profile (game.tsv screen_mode_free, screen_mode_handheld, screen_mode_note; dm/games/README.md)
@@ -79,7 +81,7 @@ final class ScreenMode {
     static void env(Context c, String id, List<String> env) {
         if (fixed(id) != null) return;
         int m = mode(c, id);
-        if (m != profile(id)) env.add("DM_OPMODE=" + (1 - m));
+        if (m != profile(id) || own(c, id) || global(c) >= 0) env.add("DM_OPMODE=" + (1 - m));
     }
 
     static String globalLabel(Context c) { int g = global(c); return g < 0 ? "Each game's own (most: Docked)" : SHORT[g]; }

@@ -155,9 +155,9 @@ object GraphicsBridge {
         val prof = Profile.of(titleId)
 
         // 1. Resolution & Scaling
-        val fixedConsole = ScreenMode.fixed(titleId)
+        val fixedConsole = if (titleId.isBlank()) null else ScreenMode.fixed(titleId)
         val showConsoleMode = fixedConsole == null || fixedConsole.isNotEmpty()
-        val consoleModeIndex = ScreenMode.mode(context, titleId)
+        val consoleModeIndex = if (titleId.isBlank()) ScreenMode.global(context).let { if (it == 1) 1 else 0 } else ScreenMode.mode(context, titleId)
         val consoleModeNote = prof?.screenModeNote?.takeIf { it.isNotBlank() }
 
         val resScaleQuarters = if (titleId.isBlank()) ResScale.global(context) else ResScale.quarters(context, titleId)
@@ -361,7 +361,7 @@ object GraphicsBridge {
     // ---- Setters (100% wired to engine Prefs / helper classes) ----
 
     fun setConsoleMode(context: Context, titleId: String, mode: Int) {
-        ScreenMode.set(context, titleId, mode)
+        if (titleId.isBlank()) ScreenMode.global(context, mode) else ScreenMode.set(context, titleId, mode)
     }
 
     fun setResScale(context: Context, titleId: String, quarters: Int) {
