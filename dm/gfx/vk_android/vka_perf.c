@@ -130,6 +130,12 @@ void vka_perf_thread(int nice) {
 // replay"): DM_VK_ADPF_SPAN=100 is that A/B arm, the default stays until a phone run shows it helps
 static int span_pct(void) { int vka_floor_adpf(void); int p = VKA_ENV("DM_VK_ADPF_SPAN", -1); if (p < 0) p = vka_floor_adpf() ? 100 : 0; return p <= 0 ? 0 : p > 100 ? 100 : p; }
 static int64_t span_target(double period_s, int pct) { (void)period_s; int64_t vka_floor_period_ns(void); return vka_floor_period_ns() * pct / 100; }
+static int64_t adpf_target_ns(int64_t raw_ns) {
+    int p = VKA_ENV("DM_VK_ADPF_TARGET_PCT", 70);
+    if (p <= 0 || p >= 100 || raw_ns <= 16666667ll) return raw_ns;
+    int64_t scaled = raw_ns * p / 100;
+    return scaled < 16666667ll ? 16666667ll : scaled;
+}
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
 static void pace_tick(double period_s);
 void vka_perf_frame(double period_s) {
@@ -163,7 +169,8 @@ void vka_perf_frame(double period_s) {
             break;
         }
     }
-    int64_t tgt = pct ? span_target(period_s, pct) : vka_cap_period_clamp(period_s > 0.004 && period_s < 0.2 ? (int64_t)(period_s * 1e9) : 16666667);   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8)
+    int64_t raw_tgt = pct ? span_target(period_s, pct) : vka_cap_period_clamp(period_s > 0.004 && period_s < 0.2 ? (int64_t)(period_s * 1e9) : 16666667);   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8)
+    int64_t tgt = pct ? raw_tgt : adpf_target_ns(raw_tgt);
     pthread_mutex_lock(&g_mu);
     session_update();
     if (g_s && tgt != g_target) { g_target = tgt; H.target(g_s, tgt); VLOG("ADPF target %.2f ms", tgt / 1e6); }
@@ -178,15 +185,15 @@ void vka_perf_frame(double period_s) {
         if (wd) { H.wd_start(wd, w0); H.wd_total(wd, w - w0); H.wd_cpu(wd, work > 0 ? work : 0); H.wd_gpu(wd, gpu);
                   int r = H.report2(g_s, wd); static int nl; if (r && nl++ < 3) VRED("ADPF report with GPU time: %d", r); else if (!r && !nl++) VLOG("ADPF: frames report their GPU time (%.2f ms)", gpu / 1e6); }
     } else if (g_s && work > 0) H.report(g_s, work);
-    if (g_s && H.increase && tgt > 0 && (!pct || s_total > 0)) {
+    if (g_s && H.increase && raw_tgt > 0 && (!pct || s_total > 0)) {
         static int over; static int64_t last_inc;
         int64_t span = pct ? s_total : (w0 && w > w0 ? w - w0 : 0);
         int64_t worst = span > gpu ? span : gpu;
-        over = worst > tgt * 105 / 100 ? over + 1 : 0;
+        over = worst > raw_tgt * 105 / 100 ? over + 1 : 0;
         if (over >= 3 && w - last_inc > 500000000ll) {
             last_inc = w;
-            int r = H.increase(g_s, 1, gpu > tgt * 70 / 100, "frame over its period");
-            static int ni; if (ni++ < 5) VLOG("ADPF workload increase signalled (span %.1f ms, GPU %.1f ms, target %.1f ms)%s", span / 1e6, gpu / 1e6, tgt / 1e6, r ? " refused" : "");
+            int r = H.increase(g_s, 1, gpu > raw_tgt * 70 / 100, "frame over its period");
+            static int ni; if (ni++ < 5) VLOG("ADPF workload increase signalled (span %.1f ms, GPU %.1f ms, target %.1f ms)%s", span / 1e6, gpu / 1e6, raw_tgt / 1e6, r ? " refused" : "");
         }
     }
     pthread_mutex_unlock(&g_mu);
@@ -344,7 +351,7 @@ void dm_perf_time_constraint(uint64_t period_ns, uint64_t comp_ns) {
     vka_perf_thread(-8);
     if (!avail()) return;
     pthread_mutex_lock(&g_mu);
-    int64_t c_ns = vka_cap_period_clamp((int64_t)period_ns);   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8)
+    int64_t c_ns = adpf_target_ns(vka_cap_period_clamp((int64_t)period_ns));   // PEANUTS: the frame cap's period for the GPU floor and ADPF (0.1.8)
     if (!(H.report2 && span_pct()) && period_ns >= 4000000 && period_ns <= 200000000 && c_ns != g_target) { g_target = c_ns; if (g_s) H.target(g_s, g_target); }   // (with DM_VK_ADPF_SPAN vka_perf_frame sets it)
     pthread_mutex_unlock(&g_mu);
 }
@@ -411,6 +418,12 @@ static void ts_busiest(const tsnap *base, const tsnap *now, char *out, size_t n)
     }
 }
 static void adpf_guest_scan(const tsnap *prev, const tsnap *now) {
+    if (!VKA_ENV("DM_VK_ADPF_GUEST", 0)) {
+        pthread_mutex_lock(&g_mu);
+        if (g_ngt && g_s && H.threads) { g_ngt = 0; H.threads(g_s, g_tid, (size_t)g_nt); }
+        pthread_mutex_unlock(&g_mu);
+        return;
+    }
     pthread_mutex_lock(&g_mu);
     int can = g_s && H.threads && !g_guest_refused && g_nt > 0 && g_nt < MAXT;
     int32_t core[MAXT]; int nc = 0;
