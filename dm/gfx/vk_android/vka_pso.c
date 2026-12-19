@@ -26,15 +26,66 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sched.h>
 #include <errno.h>
 #include <time.h>
+
+// PEANUTS: keep background shader compiler threads off the prime CPU cluster (highest cpuinfo_max_freq tier) to cut cold-launch die-temp spikes;
+// safe no-op on uniform SoCs or unreadable sysfs. On 2-cluster big.LITTLE SoCs with no mid tier (<75% of max_f), live frame-miss threads (as_main/cq_main) stay unpinned to avoid A55 stalls.
+static pthread_once_t g_bg_aff_once = PTHREAD_ONCE_INIT;
+static cpu_set_t g_bg_aff_mask;
+static int g_bg_aff_ready, g_bg_aff_has_mid;
+static __thread int g_bg_thread;   // 1 = speculative/bg, 2 = live miss
+static void pso_bg_affinity_init(void) {
+    unsigned long freq[64] = {0}, max_f = 0, min_f = ~0ul;
+    long ncpu = sysconf(_SC_NPROCESSORS_CONF);
+    int lim = ncpu > 0 && ncpu < 64 ? (int)ncpu : 64;
+    if (lim > CPU_SETSIZE) lim = CPU_SETSIZE;
+    int n_found = 0;
+    for (int c = 0; c < lim; c++) {
+        char path[80], buf[32];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        unsigned long f = strtoul(buf, NULL, 10);
+        if (!f) continue;
+        freq[c] = f; n_found++;
+        if (f > max_f) max_f = f;
+        if (f < min_f) min_f = f;
+    }
+    if (n_found < 2 || max_f <= min_f) return;
+    CPU_ZERO(&g_bg_aff_mask);
+    int n_np = 0, n_mid = 0;
+    for (int c = 0; c < lim; c++) if (freq[c] && freq[c] < max_f) {
+        CPU_SET(c, &g_bg_aff_mask); n_np++;
+        if (freq[c] * 4 >= max_f * 3) n_mid++;
+    }
+    if (n_np > 0) {
+        g_bg_aff_ready = 1;
+        g_bg_aff_has_mid = n_mid > 0;
+        VLOG("shader compilers: non-prime CPU affinity (%d/%d cores, %d mid, excluding %lu kHz tier)", n_np, n_found, n_mid, max_f);
+    }
+}
+static void pso_bg_affinity(int live_miss) {
+    g_bg_thread = live_miss ? 2 : 1;
+    pthread_once(&g_bg_aff_once, pso_bg_affinity_init);
+    if (g_bg_aff_ready && (!live_miss || g_bg_aff_has_mid)) (void)sched_setaffinity(0, sizeof g_bg_aff_mask, &g_bg_aff_mask);
+}
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 // Suspend (mtl_drain, the app going to the background): the prewarm and optimizer threads stop between pipelines until the game submits again (vka_pso_pause(0) at the next
 // submission), so a backgrounded app does not keep compiling on the CPU for minutes
 static _Atomic int g_pso_paused;
 void vka_pso_pause(int on) { atomic_store(&g_pso_paused, on != 0); }
-static void pause_point(void) { while (atomic_load_explicit(&g_pso_paused, memory_order_relaxed)) usleep(100000); }
+static void pause_point(void) {
+    if (!atomic_load_explicit(&g_pso_paused, memory_order_relaxed)) return;
+    while (atomic_load_explicit(&g_pso_paused, memory_order_relaxed)) usleep(100000);
+    if (g_bg_thread) pso_bg_affinity(g_bg_thread == 2);   // PEANUTS: Android resets thread affinity on foreground/background moves
+}
 // The keys' hash, 8 bytes a step: the draw path hashes a pipeline key (about 1 KB) per draw, and FNV a byte at a time took 1 us of it on the Adreno 840 phone's cores
 static inline uint64_t fnv(const void *p, size_t n, uint64_t h) { return vka_pw_fnv(p, n, h); }
 _Static_assert(VKA_PW_TOPO_MAX == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && VKA_PW_POLY_MAX == VK_POLYGON_MODE_POINT && VKA_PW_LOGIC_MAX == VK_LOGIC_OP_SET
@@ -1121,11 +1172,14 @@ static void *opt_main(void *a) {
     // the priority of the thread that queued its first job: nice 10 when that was an asynchronous thread, but the replay thread's -8 without DM_VK_PSO_ASYNC (the default),
     // so every optimized compile (60-130 ms each on Turnip) competed with the recording and the game's threads for a core
     setpriority(PRIO_PROCESS, 0, 10);
+    pso_bg_affinity(0);
+    uint64_t boot_until = now_ns() + 10000000000ull;   // PEANUTS: defer speculative GPL optimization during initial boot burst
     for (;;) {
         pause_point();
         pthread_mutex_lock(&g_opt_mu);
         while (!g_opt_head) pthread_cond_wait(&g_opt_cv, &g_opt_mu);
         pthread_mutex_unlock(&g_opt_mu);
+        if (boot_until) { while (now_ns() < boot_until) { usleep(500000); pause_point(); } boot_until = 0; }
         as_wait_idle(0);   // PEANUTS: not while a draw waits for its pipeline (Turnip compiles one at a time)
         { static _Atomic int th_hold;
           for (;;) {
@@ -1607,6 +1661,7 @@ static void sw_tf_make(uint32_t t) {
 static void *pw_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-prewarm"); vka_fp_host("vk-prewarm");
     setpriority(PRIO_PROCESS, 0, 10);   // this thread (Linux: per-thread nice), under the game's threads
+    pso_bg_affinity(0);
     // PEANUTS: wait for the starter to publish how many threads it created.
     pthread_mutex_lock(&g_pw_start_mu); pthread_mutex_unlock(&g_pw_start_mu);
     const size_t *offs = g_pw_offsets;
@@ -1825,6 +1880,7 @@ static int cw_cmp(const void *a, const void *b) { uint64_t x = ((const cw_item *
 static void *cw_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-cswarm"); vka_fp_host("vk-cswarm");
     setpriority(PRIO_PROCESS, 0, 10);
+    pso_bg_affinity(0);
     while (atomic_load(&g_pw_running) > 0 || atomic_load(&g_pp_busy)) usleep(200000);   // PEANUTS: the prewarm list and pp_prepare first (its compute records are what the game met; the startup wait is theirs)
     int cap = (int)VKA_ENV_OPT("DM_VK_CS_WARM", "max", 256); if (cap < 1) return NULL;
     uint64_t *keys = malloc((size_t)cap * sizeof *keys); cw_item *it = malloc((size_t)cap * sizeof *it);
@@ -1871,6 +1927,7 @@ static void cw_start(void) {
 static void *as_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psoasync"); vka_fp_host("vk-psoasync");
     setpriority(PRIO_PROCESS, 0, 10);   // under the game's threads, as the prewarm threads: no frame waits for these builds (their draws are skipped instead)
+    pso_bg_affinity(1);
     for (;;) {
         pause_point();
         pthread_mutex_lock(&g_as_mu);
@@ -2251,6 +2308,7 @@ static void pg_open(void) {
 }
 static void *pp_main(void *a) {
     int me = (int)(intptr_t)a; char nm[16]; snprintf(nm, sizeof nm, "vk-psoprep%d", me); pthread_setname_np(pthread_self(), nm); setpriority(PRIO_PROCESS, 0, 10); vka_fp_host("vk-psoprep");
+    pso_bg_affinity(0);
     for (;;) {
         while (me > 0 && atomic_load(&g_pp_next) < g_pp_total && !atomic_load(&g_pp_skip) && !atomic_load(&g_pg_lowmem) && (vka_thermal_status() >= 2 || vka_thermal_headroom() >= 0.75f)) usleep(250000);
         uint32_t i = atomic_fetch_add(&g_pp_next, 1);
@@ -2270,6 +2328,7 @@ static void *pp_main(void *a) {
         uint64_t dpp = now_ns() - t0; if (pm && dpp < 3000000ull) atomic_fetch_add(&g_pp_quick, 1);   // PEANUTS: under 3 ms: found in the driver's cache (a kept cache walked again)
         atomic_fetch_add(&g_pp_ns, dpp);
         atomic_fetch_add(&g_pw_processed, 1);
+        if (me == 0 && pm && dpp >= 10000000ull && !atomic_load(&g_pp_skip) && !atomic_load(&g_pg_lowmem) && (vka_thermal_status() >= 2 || vka_thermal_headroom() >= 0.75f)) usleep(10000);   // PEANUTS: brief cool-down on heavy compiles when hot
     }
     return NULL;
 }
@@ -2333,6 +2392,7 @@ static pf_job *g_pf_head, **g_pf_tail = &g_pf_head; static pthread_mutex_t g_pf_
 static void *pf_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psopre"); vka_fp_host("vk-psopre");
     setpriority(PRIO_PROCESS, 0, 10);
+    pso_bg_affinity(0);
     for (;;) {
         pause_point();
         pthread_mutex_lock(&g_pf_mu);
@@ -2676,6 +2736,7 @@ static as_job *g_cq_head; static pthread_mutex_t g_cq_mu = PTHREAD_MUTEX_INITIAL
 static void *cq_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-cslane"); vka_fp_host("vk-cslane");
     setpriority(PRIO_PROCESS, 0, 10);
+    pso_bg_affinity(1);
     uint32_t mem_mb = (uint32_t)VKA_ENV_OPT("DM_VK_CS_LANE", "mem", 1024);
     for (;;) {
         pause_point();
