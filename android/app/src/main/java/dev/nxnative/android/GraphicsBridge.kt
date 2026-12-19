@@ -171,27 +171,31 @@ object GraphicsBridge {
             ""
         }
         val showDrs = Prefs.drsGame(titleId)
-        val drsIndex = Prefs.drs(context, titleId)
+        val drsIndex = if (titleId.isBlank()) Prefs.drs(context) else Prefs.drs(context, titleId)
         val drsNames = Prefs.DRS_NAMES.toList()
 
         // 2. Upscaling, Sharpening & Filters
         val isDlss = Prefs.dlssGame(titleId)
         val upscalerModes = if (isDlss) DlssTune.MODE_NAMES.toList() else GameUpscaler.MODES.toList()
-        val upscalerIndex = if (isDlss) GameUpscaler.dlssMode(context, titleId) else GameUpscaler.mode(context, titleId)
+        val upscalerIndex = when {
+            isDlss -> GameUpscaler.dlssMode(context, titleId)
+            titleId.isBlank() -> GameUpscaler.mode(context)
+            else -> GameUpscaler.mode(context, titleId)
+        }
         val showSharpness = if (isDlss) DlssTune.showsSharp(upscalerIndex) else (upscalerIndex == GameUpscaler.MODE_FSR)
         val sharpnessTitle = if (isDlss) DlssTune.sharpTitle(upscalerIndex) else "FSR sharpness"
         val sharpnessNames = if (isDlss) DlssTune.sharpNames().toList() else GameUpscaler.SHARP_NAMES.toList()
-        val sharpnessIndex = if (isDlss) {
-            GameUpscaler.dlssSharp(context, titleId)
-        } else {
-            GameUpscaler.sharpIndex(GameUpscaler.sharp(context, titleId))
+        val sharpnessIndex = when {
+            isDlss -> GameUpscaler.dlssSharp(context, titleId)
+            titleId.isBlank() -> GameUpscaler.sharpIndex(GameUpscaler.sharp(context))
+            else -> GameUpscaler.sharpIndex(GameUpscaler.sharp(context, titleId))
         }
         val showMotionClarity = isDlss && DlssTune.showsClarity(upscalerIndex)
         val motionClarityNames = DlssTune.clarityNames().toList()
         val motionClarityIndex = GameUpscaler.clarity(context, titleId)
 
         val crtModes = CrtFilter.MODES.toList()
-        val crtIndex = CrtFilter.mode(context, titleId)
+        val crtIndex = if (titleId.isBlank()) CrtFilter.mode(context) else CrtFilter.mode(context, titleId)
 
         // 3. Frame Rate & Frame Generation
         val isLimited = Prefs.limited(titleId)
@@ -199,7 +203,13 @@ object GraphicsBridge {
         val fpsChoices: List<Int>
         val selectedFps: Int
         val fpsLabels = LinkedHashMap<Int, String>()
-        if (isLimited) {
+        if (titleId.isBlank()) {
+            fpsChoices = Prefs.FPS_CAPS.toList()
+            selectedFps = Prefs.fpsCap(context).let { if (it < 0) 0 else it }
+            for (v in fpsChoices) {
+                fpsLabels[v] = if (v == 0) "Game owned" else "$v fps"
+            }
+        } else if (isLimited) {
             fpsChoices = FrameRateCaps.paceOffered(prof, maxHz).toList()
             selectedFps = Prefs.paceCap(context, titleId)
             for (v in fpsChoices) {
@@ -240,7 +250,7 @@ object GraphicsBridge {
                 problemNote = GpuDriver.problemText(context, info),
             )
         }
-        val selectedInfo = GpuDriver.selected(context, titleId)
+        val selectedInfo = if (titleId.isBlank()) GpuDriver.selected(context) else GpuDriver.selected(context, titleId)
         val selectedDriverFolder = selectedInfo?.dir?.name
         val activeDriverLabel = selectedInfo?.label() ?: "System Default"
 
@@ -373,14 +383,14 @@ object GraphicsBridge {
     }
 
     fun setDrs(context: Context, titleId: String, index: Int) {
-        Prefs.drs(context, titleId, index)
+        if (titleId.isBlank()) Prefs.drsDefault(context, index) else Prefs.drs(context, titleId, index)
     }
 
     fun setUpscaler(context: Context, titleId: String, index: Int) {
-        if (Prefs.dlssGame(titleId)) {
-            GameUpscaler.dlssMode(context, titleId, index)
-        } else {
-            GameUpscaler.mode(context, titleId, index)
+        when {
+            Prefs.dlssGame(titleId) -> GameUpscaler.dlssMode(context, titleId, index)
+            titleId.isBlank() -> GameUpscaler.modeDefault(context, index)
+            else -> GameUpscaler.mode(context, titleId, index)
         }
     }
 
@@ -389,7 +399,8 @@ object GraphicsBridge {
             GameUpscaler.dlssSharp(context, titleId, index)
         } else {
             val safe = index.coerceIn(0, GameUpscaler.SHARPS.lastIndex)
-            GameUpscaler.sharp(context, titleId, GameUpscaler.SHARPS[safe])
+            if (titleId.isBlank()) GameUpscaler.sharpDefault(context, GameUpscaler.SHARPS[safe])
+            else GameUpscaler.sharp(context, titleId, GameUpscaler.SHARPS[safe])
         }
     }
 
@@ -398,11 +409,11 @@ object GraphicsBridge {
     }
 
     fun setCrtMode(context: Context, titleId: String, mode: Int) {
-        CrtFilter.mode(context, titleId, mode)
+        if (titleId.isBlank()) CrtFilter.modeDefault(context, mode) else CrtFilter.mode(context, titleId, mode)
     }
 
     fun setFpsCap(context: Context, titleId: String, value: Int) {
-        Prefs.fpsCap(context, titleId, value)
+        if (titleId.isBlank()) Prefs.fpsCap(context, value) else Prefs.fpsCap(context, titleId, value)
     }
 
     fun setDecouple(context: Context, titleId: String, enabled: Boolean) {
@@ -450,7 +461,10 @@ object GraphicsBridge {
     }
 
     fun selectDriver(context: Context, titleId: String, folderName: String?) {
-        if (folderName == null) {
+        if (titleId.isBlank()) {
+            val info = folderName?.let { name -> GpuDriver.installed(context).firstOrNull { it.dir.name == name } }
+            GpuDriver.select(context, info)
+        } else if (folderName == null) {
             GpuDriver.choice(context, titleId, GpuDriver.SYSTEM)
         } else {
             GpuDriver.choice(context, titleId, folderName)
@@ -460,9 +474,10 @@ object GraphicsBridge {
     fun removeDriver(context: Context, titleId: String, folderName: String): Boolean {
         val found = GpuDriver.installed(context).firstOrNull { it.dir.name == folderName } ?: return false
         DriverZip.deleteTree(found.dir)
-        val current = GpuDriver.selected(context, titleId)
-        if (current == null || current.dir.name == folderName) {
+        if (titleId.isNotBlank() && GpuDriver.choice(context, titleId) == folderName) {
             GpuDriver.choice(context, titleId, null)
+        }
+        if (GpuDriver.selected(context) == null) {
             GpuDriver.select(context, null)
         }
         return true
@@ -634,7 +649,7 @@ object GraphicsBridge {
                 conn.disconnect()
             }
             val info = GpuDriver.install(context, tmp)
-            GpuDriver.choice(context, titleId, info.dir.name)
+            if (titleId.isBlank()) GpuDriver.select(context, info) else GpuDriver.choice(context, titleId, info.dir.name)
             Result.success(info.label())
         } catch (e: Throwable) {
             Result.failure(Exception(GpuDriver.why(e)))

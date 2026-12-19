@@ -320,12 +320,12 @@ object SettingsBridge {
             )
         }
 
-        val mapSpec = Prefs.padMap(context, titleId)
+        val mapSpec = if (titleId.isBlank()) Prefs.padMap(context) else Prefs.padMap(context, titleId)
         val mapSummary = PadMap.summary(mapSpec).ifBlank { "Default layout" }
 
         return ControlsSnapshot(
             titleId = titleId,
-            rumbleEnabled = Prefs.rumble(context, titleId),
+            rumbleEnabled = if (titleId.isBlank()) Prefs.rumble(context) else Prefs.rumble(context, titleId),
             motionSensIndex = Prefs.motionSens(context, titleId),
             motionSensNames = Prefs.MOTION_NAMES.toList(),
             touchModeIndex = mode,
@@ -355,7 +355,8 @@ object SettingsBridge {
         )
     }
 
-    fun setRumble(context: Context, titleId: String, on: Boolean) = Prefs.rumble(context, titleId, on)
+    fun setRumble(context: Context, titleId: String, on: Boolean) =
+        if (titleId.isBlank()) Prefs.rumbleDefault(context, on) else Prefs.rumble(context, titleId, on)
     fun setMotionSens(context: Context, titleId: String, index: Int) = Prefs.motionSens(context, titleId, index)
 
     fun setTouchMode(context: Context, titleId: String, mode: Int) {
@@ -419,10 +420,11 @@ object SettingsBridge {
     fun setPanelPad(context: Context, index: Int) = Prefs.panelPad(context, index)
 
     fun setPadPresetMap(context: Context, titleId: String, nintendoByLabel: Boolean) {
-        if (nintendoByLabel) {
-            Prefs.padMap(context, titleId, Prefs.PEANUTS_PAD_MAP)
+        val spec = if (nintendoByLabel) Prefs.PEANUTS_PAD_MAP else ""
+        if (titleId.isBlank()) {
+            Prefs.padMapDefault(context, spec)
         } else {
-            Prefs.padMap(context, titleId, null)
+            Prefs.padMap(context, titleId, spec)
         }
     }
 
@@ -471,7 +473,7 @@ object SettingsBridge {
         }
         return SystemSnapshot(
             titleId = titleId,
-            pinThreads = Prefs.pinThreads(context, titleId),
+            pinThreads = if (titleId.isBlank()) Prefs.pinThreads(context) else Prefs.pinThreads(context, titleId),
             pauseOnReturn = Prefs.pauseOnReturn(context, titleId),
             mixAudio = PeanutsPrefs.mixAudio(context),
             gameLangCode = langCode,
@@ -490,7 +492,8 @@ object SettingsBridge {
         )
     }
 
-    fun setPinThreads(context: Context, titleId: String, on: Boolean) = Prefs.pinThreads(context, titleId, on)
+    fun setPinThreads(context: Context, titleId: String, on: Boolean) =
+        if (titleId.isBlank()) Prefs.pinThreadsDefault(context, on) else Prefs.pinThreads(context, titleId, on)
     fun setPauseOnReturn(context: Context, titleId: String, on: Boolean) = Prefs.pauseOnReturn(context, titleId, on)
     fun setMixAudio(context: Context, on: Boolean) = PeanutsPrefs.mixAudio(context, on)
     fun setGameLang(context: Context, titleId: String, code: String?) = Prefs.gameLang(context, titleId, code)

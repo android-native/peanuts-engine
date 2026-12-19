@@ -32,18 +32,18 @@ public final class ControllerSettings {
     public static final String[] PER_GAME = {"mode", "button", "hide_after", "scale", "opacity", "fit", "haptics", "beside", "stick_l", "stick_r", "swipe"};
 
     /** A setting's pref for one game ("<key>@<title ID>"), or for every game without a title ID */
-    public static String gameKey(String key, String titleId) { return titleId == null ? key : key + "@" + titleId; }
+    public static String gameKey(String key, String titleId) { return titleId == null || titleId.trim().isEmpty() ? key : key + "@" + titleId; }
 
     /** The pref a game reads a setting from: its own when it has one (keys: the prefs that exist), else the one for every game */
     public static String own(java.util.Set<String> keys, String key, String titleId) {
         String g = gameKey(key, titleId);
-        return titleId != null && keys.contains(g) ? g : key;
+        return titleId != null && !titleId.trim().isEmpty() && keys.contains(g) ? g : key;
     }
 
     /** A game's own settings among the prefs: what "Use the settings for all games" removes (never its own layout, layout@<title ID>) */
     public static java.util.List<String> owned(java.util.Set<String> keys, String titleId) {
         java.util.List<String> out = new java.util.ArrayList<>();
-        if (titleId == null) return out;
+        if (titleId == null || titleId.trim().isEmpty()) return out;
         for (String k : PER_GAME) if (keys.contains(gameKey(k, titleId))) out.add(gameKey(k, titleId));
         return out;
     }
