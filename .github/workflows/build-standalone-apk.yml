@@ -80,6 +80,22 @@ jobs:
         run: |
           zsh peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/pack-stage" all
 
+      - name: Decode constant CI signing keystore (if configured)
+        env:
+          NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          if [ -n "$NX_SIGN_STORE_B64" ] && [ -n "$NX_SIGN_ALIAS" ] && [ -n "$NX_SIGN_PASS" ]; then
+            printf '%s' "$NX_SIGN_STORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/ci-signing.jks"
+            echo "NX_SIGN_STORE=$RUNNER_TEMP/ci-signing.jks" >> "$GITHUB_ENV"
+            echo "NX_SIGN_ALIAS=$NX_SIGN_ALIAS" >> "$GITHUB_ENV"
+            echo "NX_SIGN_PASS=$NX_SIGN_PASS" >> "$GITHUB_ENV"
+            echo "Using constant repository signing key ($NX_SIGN_ALIAS)."
+          else
+            echo "::notice::NX_SIGN_STORE_B64 / NX_SIGN_ALIAS / NX_SIGN_PASS secrets not set; falling back to ephemeral debug key."
+          fi
+
       - name: Build Standalone release APK (R8 minified & stripped)
         working-directory: android/app
         run: |
@@ -87,6 +103,7 @@ jobs:
           ./gradlew assembleRelease \
             -PnxGenericHost=true \
             -PnxPackStage="$RUNNER_TEMP/pack-stage/stage" \
+            -PnxVersionCode="${{ github.run_number }}" \
             --no-daemon
 
       - name: Stage APK artifact
