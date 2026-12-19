@@ -65,7 +65,8 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
     private Overlay stats;
     private SurfaceView gameSurface;
     private dev.nxnative.android.ui.ingame.InGameDrawerHandle inGameDrawer;
-    private volatile boolean audioMuted = false;
+    private static volatile boolean audioMuted = false;
+    private volatile boolean audioFocusInterrupted = false;
     private final dev.peanuts.display.RunningDisplayMode runningDisplayMode = new dev.peanuts.display.RunningDisplayMode();   // PEANUTS: running-cap platform mitigation
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
     private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
@@ -1103,7 +1104,7 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
 
     // ---- Cheats (Game settings › Cheats, Cheats.java): with the switch on, the pack's profile cheat file and the player's imported ones merged into the game's cheats
     // folder with the toggles as <build>.enabled, passed as DM_CHEATS; the in-game panel lists cheatList. Switch off: nothing passed, nothing listed ----
-    private List<Cheats.Entry> cheatList = java.util.Collections.emptyList();
+    private static List<Cheats.Entry> cheatList = java.util.Collections.emptyList();
     private String cheatNote;   // the log line of the cheats this run started with (after the start, with the save's)
     private List<File> cheatMods; private boolean cheatsMerged;   // PEANUTS: the enabled mods' cheats folders of this start (ModCheats); whether cheatsEnv merged them into upstream's folder
     /** The cheats this run started with, for the in-game panel's Cheats section: empty while Game settings › Cheats is off (Cheats.panel) */
@@ -1469,6 +1470,8 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
     }
 
     private void end() {
+        audioMuted = false;
+        cheatList = java.util.Collections.emptyList();
         try {
             File rec = new File(getFilesDir(), "last-exit.txt");
             if (rec.isFile()) {
@@ -1777,18 +1780,25 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
         // beside a video in picture-in-picture or music, and only a phone call interrupts it, through the audio mode (AudioFocus.interrupts), which also ends an
         // interruption the screen that went saw once the call is over. Off: the focus request below, as before
         if (dev.peanuts.PeanutsPrefs.mixAudio(this)) {
-            audioMode = m -> Native.audioInterrupt(AudioFocus.interrupts(m));
+            audioMode = m -> {
+                audioFocusInterrupted = AudioFocus.interrupts(m);
+                Native.audioInterrupt(audioMuted || audioFocusInterrupted);
+            };
             audio.addOnModeChangedListener(getMainExecutor(), audioMode);
-            Native.audioInterrupt(AudioFocus.interrupts(audio.getMode()));
+            audioFocusInterrupted = AudioFocus.interrupts(audio.getMode());
+            Native.audioInterrupt(audioMuted || audioFocusInterrupted);
             Native.note("audio: playing with other apps' sound, no audio focus (Settings › App › Extras)");
         } else {
             focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN).build())
-                    .setOnAudioFocusChangeListener(f -> Native.audioInterrupt(focusState.changed(f)), ui)
+                    .setOnAudioFocusChangeListener(f -> {
+                        audioFocusInterrupted = focusState.changed(f);
+                        Native.audioInterrupt(audioMuted || audioFocusInterrupted);
+                    }, ui)
                     .build();
             // Granted at once calls no listener: an interruption the screen that went saw (a call while in the background) is over for this one
-            if (requestFocus()) Native.audioInterrupt(false);
-            else Native.note("audio focus not granted at start");
+            if (requestFocus()) { audioFocusInterrupted = false; Native.audioInterrupt(audioMuted); }
+            else { if (audioMuted) Native.audioInterrupt(true); Native.note("audio focus not granted at start"); }
         }
         // PEANUTS end
         // The callback first reports the devices already there: only later changes reopen the streams
@@ -1973,11 +1983,14 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
         pinStart();   // PEANUTS: the thread placement loop ended at the stop (pinTick)
         // Another app took the audio focus for good while the game was away (AudioFocus): no gain would come, and the game stayed silent. Asked for again here
         if (audio != null && focus != null && focusState.askAgain()) {
-            if (requestFocus()) { Native.note("audio focus asked for again on the return: granted"); if (!audioMuted) Native.audioInterrupt(false); }
+            if (requestFocus()) { Native.note("audio focus asked for again on the return: granted"); audioFocusInterrupted = false; Native.audioInterrupt(audioMuted); }
             else Native.note("audio focus asked for again on the return: refused");
         }
         // PEANUTS: Play with other apps' sound (no focus): the sound on the return follows the audio mode as it is now, only a call still going on keeps it interrupted
-        if (audio != null && audioMode != null) Native.audioInterrupt(AudioFocus.interrupts(audio.getMode()));
+        if (audio != null && audioMode != null) {
+            audioFocusInterrupted = AudioFocus.interrupts(audio.getMode());
+            Native.audioInterrupt(audioMuted || audioFocusInterrupted);
+        }
         Native.lifecycle(2);
     }
     @Override protected void onResume() {
@@ -2246,7 +2259,7 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
     public void setAudioMutedLive(boolean muted) {
         audioMuted = muted;
         try {
-            Native.audioInterrupt(muted);
+            Native.audioInterrupt(audioMuted || audioFocusInterrupted);
         } catch (UnsatisfiedLinkError ignored) {}
     }
 
@@ -2277,7 +2290,26 @@ public final class GameActivity extends androidx.activity.ComponentActivity impl
     @Override
     public void applyLiveLogVisibility(boolean on) {
         if (overlay != null) {
-            overlay.setVisibility(on ? View.VISIBLE : View.GONE);
+            overlay.setVisibility(log != null && (!drawing || failed || on) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    @Override
+    public void setPinThreadsLive(boolean on) {
+        Prefs.pinThreads(this, titleId(), on);
+        if (!started) return;
+        ui.removeCallbacks(pinRun);
+        if (on) {
+            pinTick();
+        } else {
+            String group = cpuGroup();
+            boolean demoted = group != null && !group.equals("top-app");
+            if (!demoted) {
+                pinnedSeparateMain = false;
+                pinnedAway = false;
+                try { Native.unpinThreads(); } catch (UnsatisfiedLinkError ignored) {}
+            }
+            pinTick();
         }
     }
 

@@ -31,6 +31,7 @@ interface InGameHostActions {
     fun setPictureLive(stretch: Boolean, sizePct: Int)
     fun applyOrientationLive()
     fun applyLiveLogVisibility(on: Boolean)
+    fun setPinThreadsLive(on: Boolean)
     fun setRumbleLive(on: Boolean)
     fun setTouchModeLive(mode: Int)
     fun reloadTouchControlsLive()
@@ -375,11 +376,8 @@ object InGameBridge {
         Prefs.overlayItem(context, key, on)
     }
 
-    fun setPinThreadsLive(context: Context, titleId: String, on: Boolean) {
-        Prefs.pinThreads(context, titleId, on)
-        runCatching {
-            if (on) Native.pinThreads(false) else Native.unpinThreads()
-        }
+    fun setPinThreadsLive(on: Boolean, actions: InGameHostActions) {
+        actions.setPinThreadsLive(on)
     }
 
     fun setPauseOnReturnLive(context: Context, titleId: String, on: Boolean) {

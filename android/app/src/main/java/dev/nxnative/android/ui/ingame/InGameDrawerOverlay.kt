@@ -1185,7 +1185,7 @@ private fun GeneralTabContent(
             subtitle = "Keep heavy game threads on fast cores",
             checked = snap.pinThreads,
             onCheckedChange = {
-                InGameBridge.setPinThreadsLive(context, snap.titleId, it)
+                InGameBridge.setPinThreadsLive(it, actions)
                 onChanged()
             },
         )
