@@ -757,7 +757,10 @@ static void swap_destroy(int surface_too) {
     if (!V.dev) return;
     vka_queue_idle();
     if (surface_too) for (unsigned k = 0; k < NFRAME; k++) fsr_free(k);   // the window is gone (the queue is idle); a new one makes them at its own size
-    for (int i = 0; i < NFRAME; i++) if (g_fr[i].held) { vka_tex_drop(g_fr[i].held); g_fr[i].held = NULL; }
+    for (int i = 0; i < NFRAME; i++) {
+        if (g_fr[i].held) { vka_tex_drop(g_fr[i].held); g_fr[i].held = NULL; }
+        if (g_fr[i].acq) { vk.vkDestroySemaphore(V.dev, g_fr[i].acq, NULL); g_fr[i].acq = VK_NULL_HANDLE; }
+    }
     for (uint32_t i = 0; i < g_nimg; i++) {
         vk.vkDestroySemaphore(V.dev, g_sdone[i], NULL); g_sdone[i] = VK_NULL_HANDLE;
         if (g_sview[i]) { vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
@@ -769,7 +772,7 @@ static void swap_destroy(int surface_too) {
 }
 static int swap_create(void) {
     VkSurfaceCapabilitiesKHR caps; VkResult r = vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps);
-    if (r) { VRED("surface capabilities %d", r); return 0; }
+    if (r) { VRED("surface capabilities %d", r); if (r == VK_ERROR_SURFACE_LOST_KHR) g_recreate = 2; return 0; }
     uint32_t nf = 0; vk.vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_surf, &nf, NULL);
     VkSurfaceFormatKHR fs[64]; if (nf > 64) nf = 64; vk.vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_surf, &nf, fs);
     VkSurfaceFormatKHR pick = nf ? fs[0] : (VkSurfaceFormatKHR){VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
@@ -799,16 +802,28 @@ static int swap_create(void) {
     if (old) { vka_queue_idle(); }
     VkSwapchainKHR sw; r = vk.vkCreateSwapchainKHR(V.dev, &ci, NULL, &sw);
     if (old) {
-        for (uint32_t i = 0; i < g_nimg; i++) { vk.vkDestroySemaphore(V.dev, g_sdone[i], NULL); if (g_sview[i]) vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
+        for (uint32_t i = 0; i < g_nimg; i++) { vk.vkDestroySemaphore(V.dev, g_sdone[i], NULL); g_sdone[i] = VK_NULL_HANDLE; if (g_sview[i]) vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
         g_nimg = 0; vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE;
     }
-    if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); return 0; }
+    if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); if (r == VK_ERROR_SURFACE_LOST_KHR) g_recreate = 2; return 0; }
+    uint32_t nimg = MAXIMG;
+    r = vk.vkGetSwapchainImagesKHR(V.dev, sw, &nimg, g_simg);
+    if (r != VK_SUCCESS || !nimg || nimg > MAXIMG) {
+        VRED("vkGetSwapchainImagesKHR: %d (count %u)", r, nimg);
+        vk.vkDestroySwapchainKHR(V.dev, sw, NULL);
+        return 0;
+    }
     g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_fsr = fsr_wanted();
-    g_nimg = MAXIMG; vk.vkGetSwapchainImagesKHR(V.dev, sw, &g_nimg, g_simg);
+    g_nimg = nimg;
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     if (rot_rotates(pre) || vka_swap_rb()) rot_ready(pick.format);
     for (uint32_t i = 0; i < g_nimg; i++) {
-        vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_sdone[i]);
+        g_sdone[i] = VK_NULL_HANDLE; g_sview[i] = VK_NULL_HANDLE;
+        if ((r = vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_sdone[i]))) {
+            VRED("swapchain semaphore %u: %d", i, r);
+            swap_destroy(0);
+            return 0;
+        }
         {   // the rotated copy, the FSR passes and the overlay (ovl_draw) draw into the swapchain image
             VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_simg[i], .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = pick.format, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
             if ((r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_sview[i]))) { VRED("swapchain image view %u: %d", i, r); g_sview[i] = VK_NULL_HANDLE; }
@@ -823,19 +838,21 @@ static int swap_create(void) {
          V.display_timing ? ", display timing" : "");
     return 1;
 }
+static int surface_create(void) {
+    if (!g_win || !V.has_android_surface) return 0;
+    VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = g_win};
+    VkResult r = vk.vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &g_surf); VkBool32 ok = VK_FALSE;
+    if (!r) vk.vkGetPhysicalDeviceSurfaceSupportKHR(V.pd, V.qf, g_surf, &ok);
+    if (r || !ok) { VRED("surface on window %p: %d, present support %d", (void *)g_win, r, ok); if (!r) vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; return 0; }
+    return 1;
+}
 static void window_take(void) {   // g_pmu held
     ANativeWindow *w = g_win_new; uint64_t gen = g_win_gen; g_win_new = NULL;
     pthread_mutex_unlock(&g_pmu);
     swap_destroy(1);
     if (g_win) ANativeWindow_release(g_win);
-    g_win = w; g_fps_set = 0;
-    if (w && V.has_android_surface) {
-        VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = w};
-        VkResult r = vk.vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &g_surf); VkBool32 ok = VK_FALSE;
-        if (!r) vk.vkGetPhysicalDeviceSurfaceSupportKHR(V.pd, V.qf, g_surf, &ok);
-        if (r || !ok) { VRED("surface on window %p: %d, present support %d", (void *)w, r, ok); if (!r) vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
-        else swap_create();
-    }
+    g_win = w; g_fps_set = 0; g_recreate = 0;
+    if (surface_create()) swap_create();
     pthread_mutex_lock(&g_pmu);
     g_win_ack = gen; pthread_cond_broadcast(&g_pcv);
 }
@@ -872,12 +889,16 @@ static void timing_poll(void) {
 // Without pre-rotation, a rotation alone stays: Android reports every frame suboptimal then, and the compositor rotates
 static void suboptimal(void) {
     if (!g_win || g_recreate) return;
-    uint32_t ww = (uint32_t)ANativeWindow_getWidth(g_win), wh = (uint32_t)ANativeWindow_getHeight(g_win);
+    int w = ANativeWindow_getWidth(g_win), h = ANativeWindow_getHeight(g_win);
+    if (w <= 0 || h <= 0) return;
+    uint32_t ww = (uint32_t)w, wh = (uint32_t)h;
     uint32_t ew = rot_quarter(g_pre) ? g_ext.height : g_ext.width, eh = rot_quarter(g_pre) ? g_ext.width : g_ext.height;
     if ((ww != ew || wh != eh) && (ww != eh || wh != ew)) { g_recreate = 1; return; }
     if (g_rot.state < 0 || !rot_wanted()) return;
     VkSurfaceCapabilitiesKHR caps;
-    if (!vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps) && caps.currentTransform != g_pre && (rot_rotates(caps.currentTransform) || rot_rotates(g_pre))) {
+    VkResult cr = vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps);
+    if (cr == VK_ERROR_SURFACE_LOST_KHR) { g_recreate = 2; return; }
+    if (!cr && caps.currentTransform != g_pre && (rot_rotates(caps.currentTransform) || rot_rotates(g_pre))) {
         VLOG("surface rotation %#x → %#x: new swapchain", g_pre, caps.currentTransform);
         g_recreate = 1;
     }
@@ -933,7 +954,9 @@ static VkFormat present_fmt(const pq_item *it, const vka_img *im) {
     return w;
 }
 static int present_one(const pq_item *it) {
-    if (!g_surf || vka_hung()) return 0;
+    if (vka_hung()) return 0;
+    if (g_recreate == 2) { swap_destroy(1); g_recreate = 0; if (!surface_create()) return 0; }
+    if (!g_surf) return 0;
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
     if (!g_swap || g_recreate) { if (g_swap) { swap_destroy(0); } if (!swap_create()) return 0; }
     vka_img *im = it->src ? vka_tex_ref(it->src) : vka_tex_acquire(it->t.serial);
@@ -943,8 +966,12 @@ static int present_one(const pq_item *it) {
     if (!g_fr[k].cb) {
         if (!g_ppool) { VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf}; vk.vkCreateCommandPool(V.dev, &pi, NULL, &g_ppool); }
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_ppool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-        VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT}; VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        vk.vkAllocateCommandBuffers(V.dev, &ai, &g_fr[k].cb); vk.vkCreateFence(V.dev, &fi, NULL, &g_fr[k].fence); vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_fr[k].acq);
+        VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
+        vk.vkAllocateCommandBuffers(V.dev, &ai, &g_fr[k].cb); vk.vkCreateFence(V.dev, &fi, NULL, &g_fr[k].fence);
+    }
+    if (!g_fr[k].acq) {
+        VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_fr[k].acq)) { vka_tex_drop(im); return 0; }
     }
     // The frame's last copy done, bounded: after a GPU hang (vka_dev.c) nothing more is presented
     VkResult rb_fw = VK_SUCCESS;   // PEANUTS: the wait's result is kept for the texture readback below (it was a variable of the loop)
@@ -969,6 +996,7 @@ static int present_one(const pq_item *it) {
     uint64_t acq_dt = now_ns() - t0;
     g_drawable_ns += acq_dt;
     g_fg_acq_ns += acq_dt;   // PEANUTS(upstream-candidate): per-game-frame swapchain acquire wait
+    if (r == VK_ERROR_SURFACE_LOST_KHR) { g_recreate = 2; vka_tex_drop(im); return 0; }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) suboptimal();   // presented this once; the next present recreates when the size or the rotation changed
     if (vka_acq_timeout(&g_acq_to, r == VK_TIMEOUT)) {   // the presentation engine gives no image back: a new swapchain at the next present (vka_acqwait.h)
@@ -977,6 +1005,7 @@ static int present_one(const pq_item *it) {
     }
     if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("vkAcquireNextImageKHR");
     if (r && r != VK_SUBOPTIMAL_KHR) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkAcquireNextImageKHR %d", r); vka_tex_drop(im); return 0; }
+    if (idx >= g_nimg) { VRED("vkAcquireNextImageKHR out-of-range index %u (nimg %u): a new swapchain", idx, g_nimg); if (g_recreate < 1) g_recreate = 1; vka_tex_drop(im); return 0; }
     vk.vkResetFences(V.dev, 1, &g_fr[k].fence);
     VkCommandBuffer cb = g_fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -1009,7 +1038,7 @@ static int present_one(const pq_item *it) {
     if (!fsr && fsr_wanted() && im) { static int told; if (!told++) VLOG("FSR wanted but not used: blit %d, picture %dx%d -> %dx%d, usage %#x, linear filter %d", blit, cw, ch, dw, dh,
                                                                    (unsigned)im->usage, (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0); }
     if (fsr && !g_sview[idx]) {
-        if (!g_sview_fsr) g_recreate = 1;
+        if (!g_sview_fsr && g_recreate < 1) g_recreate = 1;
         else VRED_ONCE("FSR: swapchain image %u has no attachment view: blitted", idx);
         fsr = 0;
     }
@@ -1160,8 +1189,9 @@ static int present_one(const pq_item *it) {
     else vka_tex_drop(im);
     if (rb) vka_rb_submitted(g_fr[k].fence, !r);   // PEANUTS: texture readback: the copies recorded above are done when this fence signals
     if (r == VK_ERROR_DEVICE_LOST || pr == VK_ERROR_DEVICE_LOST) vka_device_lost(r ? "the present's submission" : "vkQueuePresentKHR");
-    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("present submission %d", r); return 0; }
-    if (pr == VK_ERROR_OUT_OF_DATE_KHR) g_recreate = 1;
+    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("present submission %d", r); if (!vka_hung() && g_recreate < 1) g_recreate = 1; return 0; }
+    if (pr == VK_ERROR_SURFACE_LOST_KHR) g_recreate = 2;
+    else if (pr == VK_ERROR_OUT_OF_DATE_KHR) { if (g_recreate < 1) g_recreate = 1; }
     else if (pr == VK_SUBOPTIMAL_KHR) suboptimal();
     else if (pr) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkQueuePresentKHR %d", pr); }
     timing_poll();
