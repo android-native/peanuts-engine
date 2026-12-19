@@ -102,7 +102,8 @@ static struct { VkCommandBuffer cb; VkFence fence; VkSemaphore acq; vka_img *hel
 static VkCommandPool g_ppool; static unsigned g_fi;
 static uint64_t g_refresh_ns, g_last_desired, g_drawable_ns;
 static uint64_t g_fg_acq_ns, g_fg_gpu_ns;   // PEANUTS(upstream-candidate): present-thread only: swapchain acquire and game GPU-fence waits over one game frame
-static int g_recreate;
+static int g_recreate, g_surf_retries;
+static uint64_t g_surf_retry_ns;
 static int g_acq_to;   // acquires that timed out in a row (vka_acqwait.h)
 static struct { uint64_t n; double t; } g_pres[PRING];
 static VkSurfaceTransformFlagBitsKHR g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // the swapchain's preTransform
@@ -817,9 +818,10 @@ static int swap_create(void) {
     g_nimg = nimg;
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     if (rot_rotates(pre) || vka_swap_rb()) rot_ready(pick.format);
+    for (uint32_t i = 0; i < g_nimg; i++) { g_sdone[i] = VK_NULL_HANDLE; g_sview[i] = VK_NULL_HANDLE; }
     for (uint32_t i = 0; i < g_nimg; i++) {
-        g_sdone[i] = VK_NULL_HANDLE; g_sview[i] = VK_NULL_HANDLE;
         if ((r = vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_sdone[i]))) {
+            g_sdone[i] = VK_NULL_HANDLE;
             VRED("swapchain semaphore %u: %d", i, r);
             swap_destroy(0);
             return 0;
@@ -831,7 +833,7 @@ static int swap_create(void) {
     }
     g_refresh_ns = 0;
     if (V.display_timing && vk.vkGetRefreshCycleDurationGOOGLE) { VkRefreshCycleDurationGOOGLE rc; if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, sw, &rc)) g_refresh_ns = rc.refreshDuration; }
-    g_last_desired = 0; g_recreate = 0;
+    g_last_desired = 0; g_recreate = 0; g_surf_retries = 0; g_surf_retry_ns = 0;
     g_refresh_n = 0;
     VLOG("swapchain %ux%u, %u images, format %d, FIFO, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format, pre, caps.currentTransform,
          rot_rotates(pre) ? ": pre-rotated" : rot_rotates(caps.currentTransform) ? ": the compositor rotates" : "", g_refresh_ns ? 1e9 / g_refresh_ns : 0.0,
@@ -851,7 +853,7 @@ static void window_take(void) {   // g_pmu held
     pthread_mutex_unlock(&g_pmu);
     swap_destroy(1);
     if (g_win) ANativeWindow_release(g_win);
-    g_win = w; g_fps_set = 0; g_recreate = 0;
+    g_win = w; g_fps_set = 0; g_recreate = 0; g_surf_retries = 0; g_surf_retry_ns = 0;
     if (surface_create()) swap_create();
     pthread_mutex_lock(&g_pmu);
     g_win_ack = gen; pthread_cond_broadcast(&g_pcv);
@@ -955,9 +957,19 @@ static VkFormat present_fmt(const pq_item *it, const vka_img *im) {
 }
 static int present_one(const pq_item *it) {
     if (vka_hung()) return 0;
-    if (g_recreate == 2) { swap_destroy(1); g_recreate = 0; if (!surface_create()) return 0; }
+    if (g_recreate == 2) {
+        if (g_swap || g_surf) swap_destroy(1);
+        if (!g_win || ANativeWindow_getWidth(g_win) <= 0 || ANativeWindow_getHeight(g_win) <= 0) { g_recreate = 0; g_surf_retries = 0; g_surf_retry_ns = 0; return 0; }
+        if (g_surf_retries >= 4) { g_recreate = 0; return 0; }
+        uint64_t now = now_ns();
+        if (g_surf_retries && now - g_surf_retry_ns < 250000000ull) return 0;
+        g_surf_retry_ns = now;
+        g_surf_retries++;
+        if (!surface_create()) { if (g_surf_retries >= 4) g_recreate = 0; return 0; }
+        g_recreate = 0;
+    }
     if (!g_surf) return 0;
-    { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
+    { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); if (g_recreate < 1) g_recreate = 1; } rw = w; }
     if (!g_swap || g_recreate) { if (g_swap) { swap_destroy(0); } if (!swap_create()) return 0; }
     vka_img *im = it->src ? vka_tex_ref(it->src) : vka_tex_acquire(it->t.serial);
     if (!im && !it->src && it->pin) im = vka_tex_ref(it->pin);   // PEANUTS(upstream-candidate): it->pin (DM_VK_PRESENT_BY_STORAGE) only when the serial has no image here either
@@ -971,7 +983,7 @@ static int present_one(const pq_item *it) {
     }
     if (!g_fr[k].acq) {
         VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        if (vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_fr[k].acq)) { vka_tex_drop(im); return 0; }
+        if (vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_fr[k].acq)) { g_fr[k].acq = VK_NULL_HANDLE; vka_tex_drop(im); return 0; }
     }
     // The frame's last copy done, bounded: after a GPU hang (vka_dev.c) nothing more is presented
     VkResult rb_fw = VK_SUCCESS;   // PEANUTS: the wait's result is kept for the texture readback below (it was a variable of the loop)
@@ -997,11 +1009,11 @@ static int present_one(const pq_item *it) {
     g_drawable_ns += acq_dt;
     g_fg_acq_ns += acq_dt;   // PEANUTS(upstream-candidate): per-game-frame swapchain acquire wait
     if (r == VK_ERROR_SURFACE_LOST_KHR) { g_recreate = 2; vka_tex_drop(im); return 0; }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) { if (g_recreate < 1) g_recreate = 1; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) suboptimal();   // presented this once; the next present recreates when the size or the rotation changed
     if (vka_acq_timeout(&g_acq_to, r == VK_TIMEOUT)) {   // the presentation engine gives no image back: a new swapchain at the next present (vka_acqwait.h)
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkAcquireNextImageKHR timed out %d times in a row: a new swapchain", VKA_ACQ_TIMEOUTS);
-        g_recreate = 1;
+        if (g_recreate < 1) g_recreate = 1;
     }
     if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("vkAcquireNextImageKHR");
     if (r && r != VK_SUBOPTIMAL_KHR) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkAcquireNextImageKHR %d", r); vka_tex_drop(im); return 0; }
