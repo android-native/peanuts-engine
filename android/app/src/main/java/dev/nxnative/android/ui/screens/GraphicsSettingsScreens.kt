@@ -197,7 +197,7 @@ fun GraphicsSettingsScreen(
                         title = "Resolution Scale",
                         subtitle = "Internal render target multiplier. Above 1x is sharper and heavier; below 1x is faster. Next start.",
                         options = GraphicsBridge.RES_SCALE_LABELS,
-                        selectedIndex = GraphicsBridge.RES_SCALE_QUARTERS.indexOf(snap.resScaleQuarters).coerceAtLeast(2),
+                        selectedIndex = GraphicsBridge.RES_SCALE_QUARTERS.indexOf(snap.resScaleQuarters).let { if (it < 0) 2 else it },
                         onSelect = { idx ->
                             GraphicsBridge.setResScale(context, titleId, GraphicsBridge.RES_SCALE_QUARTERS[idx])
                             reload()
@@ -420,7 +420,7 @@ fun GraphicsSettingsScreen(
                                 title = "Flow Scale",
                                 subtitle = "Motion estimation resolution (lower = faster on GPU).",
                                 options = GraphicsBridge.LSFG_FLOWS.map { "$it%" },
-                                selectedIndex = GraphicsBridge.LSFG_FLOWS.indexOf(snap.lsfgFlow).coerceAtLeast(1),
+                                selectedIndex = GraphicsBridge.LSFG_FLOWS.indexOf(snap.lsfgFlow).let { if (it < 0) 1 else it },
                                 onSelect = { idx ->
                                     GraphicsBridge.setLsfgFlow(context, GraphicsBridge.LSFG_FLOWS[idx])
                                     reload()

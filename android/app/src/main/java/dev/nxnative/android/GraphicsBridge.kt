@@ -160,7 +160,7 @@ object GraphicsBridge {
         val consoleModeIndex = ScreenMode.mode(context, titleId)
         val consoleModeNote = prof?.screenModeNote?.takeIf { it.isNotBlank() }
 
-        val resScaleQuarters = ResScale.quarters(context, titleId)
+        val resScaleQuarters = if (titleId.isBlank()) ResScale.global(context) else ResScale.quarters(context, titleId)
         val parsedPresets = ResPresets.presets(prof)
         val resPresetItems = parsedPresets.map { p ->
             ResPresetItem(id = p.id, label = p.label, detail = p.detail())
@@ -365,7 +365,7 @@ object GraphicsBridge {
     }
 
     fun setResScale(context: Context, titleId: String, quarters: Int) {
-        ResScale.set(context, titleId, quarters)
+        if (titleId.isBlank()) ResScale.global(context, quarters) else ResScale.set(context, titleId, quarters)
     }
 
     fun setResPreset(context: Context, titleId: String, presetId: String) {
