@@ -6,15 +6,26 @@ Tracks the exact commits and watermarks reviewed and cherry-picked from upstream
 
 ## Current Watermarks
 - **Upstream Repo**: `https://github.com/igawa6/peanuts-native.git`
+<<<<<<< ours
 - **Last Synced / Reviewed Date**: `2026-12-18`
 - **`upstream/main` Watermark**: `f96bf82a` (`2026-12-18` — selectively audited for strictly general core-engine improvements across all games/GPUs; skipped all game-specific hacks/profiles and SoC-name tables)
 - **`upstream/dev` Watermark**: `e3757a34` (`2026-12-17` — skipped `dm/ -> engine/` repo restructure and legacy View UI commits)
+=======
+- **Last Synced / Reviewed Date**: `2026-12-19`
+- **`upstream/main` Watermark**: `f96bf82a4` (`2026-12-19` — skipped upstream game catalog/table/issue-form update)
+- **`upstream/dev` Watermark**: `1caa6ab65` (`2026-12-19` — Tier 1 runtime/safety sync in 2 commits; skipped structural renames, Mac/iOS removals, local wireless, and Tier 2 deferred commits)
+>>>>>>> theirs
 
 ## How to Check for New Upstream Commits Next Time
 ```bash
 git fetch upstream main dev
+<<<<<<< ours
 git log f96bf82a..upstream/main --oneline
 git log e3757a34..upstream/dev --oneline
+=======
+git log f96bf82a4..upstream/main --oneline
+git log 1caa6ab65..upstream/dev --oneline
+>>>>>>> theirs
 ```
 
 ## Curated Upstream Commits (Synced / Reviewed)
@@ -54,6 +65,19 @@ git log e3757a34..upstream/dev --oneline
 | `PR #3326` | `dev` | 2026-12-16 | NVN | **PICKED (2026-12-17)** | Relocate copied command-list inline snapshot pointers (`cap_rec_moved`) |
 | `PR #2975` | `dev` | 2026-12-17 | Host/Thread | **PICKED (2026-12-17)** | O(1) `wait_unlink` under scheduler lock and defer `SignalToAddress` waiter count |
 | `PR #2967` | `dev` | 2026-12-17 | Vulkan/Present | **PICKED (2026-12-17)** | Preserve Vulkan present slot and readback after failed fence wait |
+| `0eaa2788b` | `dev` | 2026-12-19 | Vulkan/DCVS | **PICKED (2026-12-19)** | Book submission GPU time to the submitted frame (`DM_VK_GPU_TIME_JOB`, #3016) |
+| `ebbdace43` | `dev` | 2026-12-18 | Vulkan | **PICKED (2026-12-19)** | Signal failed submission through queue, announce completion stores, fix ADPF join race (#3487) |
+| `89fa83cfa` | `dev` | 2026-12-18 | Vulkan/Present | **PICKED (2026-12-19)** | Failed submission no longer hangs present thread (#3488) |
+| `dd1ca98fa` | `dev` | 2026-12-18 | Vulkan | **PICKED (2026-12-19)** | Keep empty GPU waits from dropping later events and reports (#2979) |
+| `ac6c48a13` | `dev` | 2026-12-18 | Vulkan/Tex | **PICKED (2026-12-19)** | Keep level-child parents, check ReadTexels regions, fix linear write-back pitch and compressed region copies (#3486) |
+| `5248d2ba1` | `dev` | 2026-12-18 | Vulkan/Shader | **PICKED (2026-12-19)** | Refuse malformed shader libraries and modules (#3489) |
+| `fae237efa` | `dev` | 2026-12-18 | Vulkan/NVN | **PICKED (2026-12-19)** | Bound viewport records, key libraries by patch size, check calloc, drop NDVE skip (#3485) |
+| `f9d8e0647` | `dev` | 2026-12-18 | Host/Sync | **PICKED (2026-12-19)** | Keep a completed wait when a worker handle closes (#2904) |
+| `3ab45abe3` | `dev` | 2026-12-18 | Host/Threads | **PICKED (2026-12-19)** | Closed unstarted threads, pause of dead threads, core-mask checks, safe crash stack scan, `[RED]` unknown SVC (#3492) |
+| `918bfc1e1` | `dev` | 2026-12-18 | Host/Audio | **PICKED (2026-12-19)** | Refuse AudioOuts > 8ch, codec pool/index/OOM checks (#3490; skipped `hle_hid.c` non-Android fallback removal) |
+| `eb1261ba0` | `dev` | 2026-12-18 | NVN | **PICKED (2026-12-19)** | WriteTexels level bounds check and movie frame wider-format guard (#3449) |
+| `50825c5e7` | `dev` | 2026-12-19 | Host/FS | **PICKED (2026-12-19)** | SD card mod write protection via copy-up (`sd_copy_up` / `sd_view_has`, #3506) |
+| `414421a37` | `dev` | 2026-12-19 | Android/Build | **PICKED (2026-12-19)** | Strip `DM_SAVE_SYNC` during preparation boot in `ShaderCapture` (#3501) |
 
 | `acf753de` | `main` | 2026-12-12 | Touch | **CONFLICT (android/app/src/jvmtest/java/dev/peanuts/touch/ControlsDocJvmTest.java, android/app/src/jvmtest/java/dev/peanuts/touch/EditorModelJvmTest.java, android/app/src/jvmtest/java/dev/peanuts/touch/PncJvmTest.java) (2026-12-15)** | Each button its own opacity and color |
 | `a289b8be` | `main` | 2026-12-12 | Touch | **CONFLICT (android/app/src/main/java/dev/nxnative/android/TouchColors.java, android/app/src/main/java/dev/nxnative/android/TouchPage.java, android/app/src/main/java/dev/peanuts/touch/ControlsDoc.java) (2026-12-15)** | .pnc keeps newer fields and adapts across screen sizes |
@@ -81,6 +105,10 @@ git log e3757a34..upstream/dev --oneline
 | `29adaf55..e3757a34` | `dev` | 2026-12-16..17 | Upstream `dm/ -> engine/` / `android/ -> app/` repo restructure and `repo_move.py` churn |
 | `PR #3305`, `PR #3356` | `dev` | 2026-12-16..17 | Fixes for `9909a8f0` (`vka_spanix.h`) draw-path regression (not needed since `9909a8f0` was skipped) |
 | `PR #3134`, `PR #1590` | `dev` | 2026-12-17 | Global per-pass push-descriptor reset (Turnip overhead) and HUD partial-row ABI churn |
+| `f96bf82a4` | `main` | 2026-12-19 | Upstream game catalog, games table, and issue forms |
+| `1caa6ab65` | `dev` | 2026-12-19 | Local wireless rooms (#3520; local wireless is stripped from `peanuts-engine`) |
+| `6b83e89cf`, `d07ed3b78`, `c7c0690c8`, `7e203a0da`, `d0c6e43e7` | `dev` | 2026-12-18..19 | Tier 2 deferred commits (keyboard/SD/Mac cleanup #3491, Trails profile keys #3505, unused JNI removal #3502, frame capture #3455, release dry-run #3444) |
+| `ab6532d73`, `a3b31dc6f`, `fa54c029b`, `632d7e3fd`, `a7867fbee`, `c5e6fc689`, `a5962daf2`, `ae660df5e`, `c059b9a75`, `d215649ef`, `ea026817e`, `ffbce5ae8`, `f8585bb39`, `1fb9a0c30`, `249a42001`, `c8694c1ac`, `35c29c1a1`, `55a4790c3`, `8310ed9de`, `91903aed7`, `cb0733a44`, `98e1b95ba`, `82c101763`, `551a68439`, `46380ebd7` | `dev` | 2026-12-18..19 | Upstream structural renames (`gpb_*`, `hle_nvn.c` split, `PEANUTS` marker removal), Mac/iOS script removals, docs/tables/CI/kit churn |
 
 ## Notes on Stripped Paths
 When cherry-picking upstream commits, changes under `peanuts-docs/`, `android/README.md`, and legacy View-based settings/UI classes (`dev/peanuts/settings/`, `LibraryScanner.java`) are intentionally omitted to keep `peanuts-engine` debloated and Compose-only.
@@ -122,6 +150,7 @@ When cherry-picking upstream commits, changes under `peanuts-docs/`, `android/RE
 | `#3325` | Input/Gyro | `dm/host/android/input_android.c`, `input_map.c/h` | **PICKED** | Keep phone gyroscope working after deep sleep |
 | `#2920` | Cheats | `GameActivity.java`, `ModCheats.java` | **PICKED** | Allow master-code-only cheat files to reach the game |
 | `#3134` | Vulkan/Qcom | `dm/gfx/vk_android/vka_draw.c` | **SKIPPED** | Resets push-descriptor cache every render pass (unneeded overhead on Turnip) |
+<<<<<<< ours
 | `#2904` | Host/Sync | `dm/host/hle_thread.c` | **SKIPPED** | Unmerged multi-waiter `WaitSynchronization` change; wait for upstream merge |
 
 ### General Core-Engine Ports from `upstream/main` (`b208b0cc..f96bf82a`, 2026-12-18)
@@ -135,3 +164,6 @@ When cherry-picking upstream commits, changes under `peanuts-docs/`, `android/RE
 | `vka_spanix.h` | NVN/Vulkan | `vka_spanix.h`, `hle_nvn.c`, `vka_tex.c`, `t_android_spanix.c`, `t_nvn_ftix.c` | **PICKED** | Spatial cell hash index replacing linear scans over `g_ft` and `g_gw` |
 | `vka_cmdhandle.h` | Vulkan/Safety | `vka_cmdhandle.h`, `vka_worker.c`, `vka_exec.c`, `t_android_cmdhandle.c` | **PICKED** | Validate submitted command handles and `OP_JUMP`/`OP_CALL` targets |
 | `vka_pwquiesce.h` | Vulkan/PSO | `vka_pwquiesce.h`, `vka_pso.c`, `t_android_pwquiesce.c` | **PICKED** | Pause detached `pw_main` and `cw_main` (`g_pp_busy`) during `pp_prepare()` with strict `pwq -> gate` lock order |
+=======
+| `#2904` | Host/Sync | `dm/host/hle_thread.c` | **PICKED (2026-12-19)** | Merged upstream in `f9d8e0647`; keep a completed wait when a worker handle closes |
+>>>>>>> theirs
