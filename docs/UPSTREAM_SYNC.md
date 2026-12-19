@@ -6,26 +6,15 @@ Tracks the exact commits and watermarks reviewed and cherry-picked from upstream
 
 ## Current Watermarks
 - **Upstream Repo**: `https://github.com/igawa6/peanuts-native.git`
-<<<<<<< ours
-- **Last Synced / Reviewed Date**: `2026-12-18`
-- **`upstream/main` Watermark**: `f96bf82a` (`2026-12-18` — selectively audited for strictly general core-engine improvements across all games/GPUs; skipped all game-specific hacks/profiles and SoC-name tables)
-- **`upstream/dev` Watermark**: `e3757a34` (`2026-12-17` — skipped `dm/ -> engine/` repo restructure and legacy View UI commits)
-=======
 - **Last Synced / Reviewed Date**: `2026-12-19`
-- **`upstream/main` Watermark**: `f96bf82a4` (`2026-12-19` — skipped upstream game catalog/table/issue-form update)
+- **`upstream/main` Watermark**: `f96bf82a4` (`2026-12-19` — selectively audited on `2026-12-18` for core-engine ports below; skipped catalog/table/issue-form update)
 - **`upstream/dev` Watermark**: `1caa6ab65` (`2026-12-19` — Tier 1 runtime/safety sync in 2 commits; skipped structural renames, Mac/iOS removals, local wireless, and Tier 2 deferred commits)
->>>>>>> theirs
 
 ## How to Check for New Upstream Commits Next Time
 ```bash
 git fetch upstream main dev
-<<<<<<< ours
-git log f96bf82a..upstream/main --oneline
-git log e3757a34..upstream/dev --oneline
-=======
 git log f96bf82a4..upstream/main --oneline
 git log 1caa6ab65..upstream/dev --oneline
->>>>>>> theirs
 ```
 
 ## Curated Upstream Commits (Synced / Reviewed)
@@ -150,9 +139,7 @@ When cherry-picking upstream commits, changes under `peanuts-docs/`, `android/RE
 | `#3325` | Input/Gyro | `dm/host/android/input_android.c`, `input_map.c/h` | **PICKED** | Keep phone gyroscope working after deep sleep |
 | `#2920` | Cheats | `GameActivity.java`, `ModCheats.java` | **PICKED** | Allow master-code-only cheat files to reach the game |
 | `#3134` | Vulkan/Qcom | `dm/gfx/vk_android/vka_draw.c` | **SKIPPED** | Resets push-descriptor cache every render pass (unneeded overhead on Turnip) |
-<<<<<<< ours
-| `#2904` | Host/Sync | `dm/host/hle_thread.c` | **SKIPPED** | Unmerged multi-waiter `WaitSynchronization` change; wait for upstream merge |
-
+| `#2904` | Host/Sync | `dm/host/hle_thread.c` | **PICKED (2026-12-19)** | Merged upstream in `f9d8e0647`; keep a completed wait when a worker handle closes |
 ### General Core-Engine Ports from `upstream/main` (`b208b0cc..f96bf82a`, 2026-12-18)
 
 | Item | Area | Touched Files | Status | Summary |
@@ -164,6 +151,3 @@ When cherry-picking upstream commits, changes under `peanuts-docs/`, `android/RE
 | `vka_spanix.h` | NVN/Vulkan | `vka_spanix.h`, `hle_nvn.c`, `vka_tex.c`, `t_android_spanix.c`, `t_nvn_ftix.c` | **PICKED** | Spatial cell hash index replacing linear scans over `g_ft` and `g_gw` |
 | `vka_cmdhandle.h` | Vulkan/Safety | `vka_cmdhandle.h`, `vka_worker.c`, `vka_exec.c`, `t_android_cmdhandle.c` | **PICKED** | Validate submitted command handles and `OP_JUMP`/`OP_CALL` targets |
 | `vka_pwquiesce.h` | Vulkan/PSO | `vka_pwquiesce.h`, `vka_pso.c`, `t_android_pwquiesce.c` | **PICKED** | Pause detached `pw_main` and `cw_main` (`g_pp_busy`) during `pp_prepare()` with strict `pwq -> gate` lock order |
-=======
-| `#2904` | Host/Sync | `dm/host/hle_thread.c` | **PICKED (2026-12-19)** | Merged upstream in `f9d8e0647`; keep a completed wait when a worker handle closes |
->>>>>>> theirs
