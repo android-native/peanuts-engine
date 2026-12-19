@@ -1370,12 +1370,18 @@ static uint8_t *gw_content(const uint8_t *mem, uint64_t n, uint64_t *seen) {
         if (w->kind == GW_FILL) { for (uint64_t k = lo; k < hi; k++) { uint32_t v = w->value; c[k - a] = ((const uint8_t *)&v)[(k - w->lo) & 3]; } }
         else if (w->kind == GW_UPDATE) memcpy(c + (lo - a), w->data + (lo - w->lo), hi - lo);
         else {   // a copy: its source as the GPU will read it, which an earlier pending write over the source would change (then the write lands later: re-uploaded)
+<<<<<<< ours
             const uint8_t *s = (const uint8_t *)(uintptr_t)(w->src + (lo - w->lo));
             const uint64_t *before = gwix_query(GWIX_ALL, 1, w->src + (lo - w->lo), w->src + (hi - w->lo));   // PEANUTS: (gwix)
             for (int j = vksx_next(before, i, 0); j >= 0; j = vksx_next(before, i, j + 1)) { const gw_t *x = &g_gw[j]; if ((!x->fence || x->fence > done) && x->lo < w->src + (hi - w->lo) && x->hi > w->src + (lo - w->lo)) { if (w->seq - 1 < cap) cap = w->seq - 1; break; } }
+=======
+            uint64_t src = w->src + (lo - w->lo);
+            for (int j = 0; j < i; j++) { const gw_t *x = &g_gw[j]; if ((!x->fence || x->fence > done) && x->lo < w->src + (hi - w->lo) && x->hi > src) { if (w->seq - 1 < cap) cap = w->seq - 1; break; } }
+>>>>>>> theirs
             // PEANUTS(upstream-candidate): its source maybe moved on already by a later write on the GPU: left as memory holds it, and uploaded again once the copy is done
-            if (gw_src_overwritten(i, w->src + (lo - w->lo), hi - lo, done)) { if (w->seq - 1 < cap) cap = w->seq - 1; continue; }
-            memmove(c + (lo - a), s, hi - lo);
+            if (gw_src_overwritten(i, src, hi - lo, done)) { if (w->seq - 1 < cap) cap = w->seq - 1; continue; }
+            // The source is a GPU address: a virtual pool's is not readable where it points
+            if (!vka_cpu_read_gpu(src, hi - lo, c + (lo - a))) dm_guest_read_mapped(c + (lo - a), (uintptr_t)src, (size_t)(hi - lo));
         }
     }
     *seen = cap;
@@ -2852,8 +2858,9 @@ void vka_tex_drop_pool(const void *pool) {
         // capture) is not given up here. The count forced below freed it at its fence while the holder still had the pointer, and the holder's vka_tex_drop then
         // ran on freed memory (or on the image that had taken it: one reference too few there, a second img_destroy later): a game that makes its window textures
         // and their pool again, as some do at a change of console mode, finalizes the pool with those holds standing. Skipped, it is an image of a finalized pool
-        // like any other (img_pool_dead): it goes with its last reference, or is evicted once nothing holds it
-        if (im->pool == pool && !im->holds) {
+        // like any other (img_pool_dead): it goes with its last reference, or is evicted once nothing holds it.
+        // + !im->nkids: a level child (level_child, not on this list) holds a reference on its parent and lets it go at its own release; freed here, that release wrote into freed memory
+        if (im->pool == pool && !im->holds && !im->nkids) {
             bytes_dropped += im->m.size;
             ndrop++;
             wb_cancel_locked(im);
@@ -3448,9 +3455,10 @@ void vka_tex_writeback(VkCommandBuffer cb) {
             unref_locked(im);
             continue;
         }
-        uint32_t bpb = im->f.bpb, h = im->h; size_t row = im->d.stride ? im->d.stride : (size_t)im->w * bpb;
+        uint32_t bpb = im->f.bpb, h = im->h;
+        size_t row = im->d.stride ? im->d.stride : (im->d.height && (im->d.flags & 0x50) ? (size_t)(im->L.layer_size / im->d.height) : (size_t)im->w * bpb);
         VkBuffer b; VkDeviceSize o;
-        if ((im->pgen && nvn_pool_live(im->pool, NULL, NULL) != im->pgen) || row % bpb || !vka_addr((uint64_t)(uintptr_t)im->mem, (uint64_t)row * (h - 1) + (uint64_t)im->w * bpb, &b, &o, NULL) || o % (bpb % 4 ? 4 * bpb : bpb)) {
+        if ((im->pgen && nvn_pool_live(im->pool, NULL, NULL) != im->pgen) || row % bpb || row < (size_t)im->w * bpb || !vka_addr((uint64_t)(uintptr_t)im->mem, (uint64_t)row * (h - 1) + (uint64_t)im->w * bpb, &b, &o, NULL) || o % (bpb % 4 ? 4 * bpb : bpb)) {
             VRED_ONCE("linear texture serial %llu (format %#x, row %zu) cannot be copied back into its storage: the CPU reads what it held", (unsigned long long)im->serial, im->d.format, row); unref_locked(im); continue; }
         if (!any) { vka_barrier(cb); any = 1; }
         VkBufferImageCopy c = {o, (uint32_t)(row / bpb), h, {im->aspect, 0, 0, 1}, {0, 0, 0}, {im->w, h, 1}};
@@ -3742,7 +3750,9 @@ void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const
     // (an image from a finer texture level, a soft or sparse texture's: im->base, its levels are not the texture's; the whole re-upload maps them)
     if (f->kind >= 3 || im->m.z || im->is_video || im->par || im->base || im->rsc /* PEANUTS: a scaled image (DM_RES_SCALE): the region is the texture's pixels; the whole upload makes it 1x first */ || level >= im->levels || r->zoffset < 0 || nz < 0 || layer0 + (unsigned)r->zoffset + (unsigned)nz > im->layers ||
         r->xoffset < 0 || r->yoffset < 0 || r->width <= 0 || r->height <= 0 ||
-        (uint64_t)r->xoffset + (uint64_t)r->width > lw || (uint64_t)r->yoffset + (uint64_t)r->height > lh) {
+        (uint64_t)r->xoffset + (uint64_t)r->width > lw || (uint64_t)r->yoffset + (uint64_t)r->height > lh ||
+        // a compressed copy (Vulkan): offsets on block corners, an extent of whole blocks or one reaching the level's edge
+        r->xoffset % f->bw || r->yoffset % f->bh || (r->width % f->bw && (uint32_t)(r->xoffset + r->width) != lw) || (r->height % f->bh && (uint32_t)(r->yoffset + r->height) != lh)) {
         rw_fallback_whole_locked(im);   // PEANUTS(upstream-candidate)
         pthread_mutex_unlock(&g_tmu);
         return;
@@ -5699,20 +5709,32 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     int nz = r->depth > 0 ? r->depth : 1, is3d = t->d.target == NVN_TEXTURE_TARGET_3D;
     if (!bpb || r->width <= 0) return;
-    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (size_t)((r->height > 0 ? r->height : 1) + bh - 1) / bh, x0 = (size_t)(r->xoffset / bw) * bpb, y0 = (size_t)r->yoffset / bh;
-    vka_img *im = vka_ok() ? vka_tex_acquire(t->serial) : NULL;
+    int rh = r->height > 0 ? r->height : 1;
+    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (size_t)(rh + bh - 1) / bh, x0 = (size_t)(r->xoffset / bw) * bpb, y0 = (size_t)r->yoffset / bh;
+    uint32_t lw = t->d.width >> level ? t->d.width >> level : 1, lh = t->d.height >> level ? t->d.height >> level : 1, lz = is3d ? (t->d.depth >> level ? t->d.depth >> level : 1) : 1;
+    size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
+    // The region in whole blocks must lie inside the level, its depth or the texture's layers (as WriteTexels); summed in 64 bits, so a huge size cannot wrap. Outside: zeros
+    int inside = r->xoffset >= 0 && r->yoffset >= 0 && r->zoffset >= 0 && r->height >= 0 && r->depth >= 0 &&
+                 (uint64_t)r->xoffset / bw + ((uint64_t)r->width + bw - 1) / bw <= lp / bpb && (uint64_t)r->yoffset / bh + ((uint64_t)rh + bh - 1) / bh <= lr &&
+                 (is3d ? (uint64_t)r->zoffset + nz <= lz : (uint64_t)layer0 + r->zoffset + nz <= t->L.layers);
+    vka_img *im = inside && vka_ok() ? vka_tex_acquire(t->serial) : NULL;
     int gpu = im && im->gpu_owned, done = 0; const char *how = "storage";
-    if (gpu) { done = rt_gpu(im, level, layer0, r, dst, row, img, wb, hb, nz); how = done ? "image (GPU-written)" : "storage (the GPU-written image could not be copied back)"; }
-    if (!done && t->mem) {   // from guest storage
+    // Vulkan's copy takes offsets on block corners and an extent of whole blocks or one reaching the level's edge, no larger than the level in texels; else the storage is read
+    if (gpu && !(r->xoffset % bw) && !(r->yoffset % bh) && (!(r->width % bw) || (uint64_t)r->xoffset + r->width >= lw) && (!(rh % bh) || (uint64_t)r->yoffset + rh >= lh)) {
+        NVNcopyRegion g = *r;
+        if ((uint64_t)g.xoffset + g.width > lw) g.width = (int)(lw - (uint32_t)g.xoffset);
+        g.height = (uint64_t)g.yoffset + rh > lh ? (int)(lh - (uint32_t)g.yoffset) : rh;
+        done = rt_gpu(im, level, layer0, &g, dst, row, img, wb, hb, nz);
+    }
+    if (gpu) how = done ? "image (GPU-written)" : "storage (the GPU-written image could not be copied back)";
+    if (!done && inside && t->mem) {   // from guest storage
         const uint8_t *mem = t->mem; uint8_t *part = NULL;
         if (t->pool && pool_sparse(t->pool)) {   // through the page table, unmapped pages as 0 (the range itself may be inaccessible)
             if ((part = malloc(t->L.size ? t->L.size : 1))) { nvn_sparse_copy(t->pool, part, (uint64_t)(uintptr_t)t->mem, t->L.size); mem = part; }
         }
-        uint32_t lw = t->d.width >> level ? t->d.width >> level : 1, lh = t->d.height >> level ? t->d.height >> level : 1, lz = is3d ? (t->d.depth >> level ? t->d.depth >> level : 1) : 1;
-        size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
         if (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) {   // rows at the texture's pitch (level 0, as the uploads take it)
-            size_t pitch = t->d.stride ? t->d.stride : lp;
-            if (level == 0 && !is3d) {
+            size_t pitch = t->d.stride ? t->d.stride : (t->d.height && (t->d.flags & 0x50) ? (size_t)(t->L.layer_size / t->d.height) : lp);
+            if (level == 0 && !is3d && pitch >= lp) {
                 for (int z = 0; z < nz; z++) { uint64_t lo = (uint64_t)(layer0 + r->zoffset + z) * t->L.layer_size;
                     for (size_t y = 0; y < hb; y++) { uint64_t so = lo + (y0 + y) * pitch + x0; if (so + wb <= t->L.size) memcpy(dst + z * img + y * row, mem + so, wb); else memset(dst + z * img + y * row, 0, wb); } }
                 done = 1;
