@@ -80,6 +80,38 @@ jobs:
         run: |
           zsh peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/pack-stage" all
 
+      - name: Decode constant CI signing keystore (if configured)
+        env:
+          NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          SET_COUNT=0
+          MISSING=()
+          if [ -n "$NX_SIGN_STORE_B64" ]; then SET_COUNT=$((SET_COUNT + 1)); else MISSING+=("NX_SIGN_STORE_B64"); fi
+          if [ -n "$NX_SIGN_ALIAS" ]; then SET_COUNT=$((SET_COUNT + 1)); else MISSING+=("NX_SIGN_ALIAS"); fi
+          if [ -n "$NX_SIGN_PASS" ]; then SET_COUNT=$((SET_COUNT + 1)); else MISSING+=("NX_SIGN_PASS"); fi
+
+          if [ "$SET_COUNT" -eq 0 ]; then
+            echo "::notice::NX_SIGN_STORE_B64 / NX_SIGN_ALIAS / NX_SIGN_PASS secrets not set; falling back to ephemeral debug key."
+          elif [ "$SET_COUNT" -lt 3 ]; then
+            echo "::error::Partial CI signing secret configuration detected (missing: ${MISSING[*]}). Set all three secrets or leave all three unset."
+            exit 1
+          else
+            KEYSTORE_PATH="$RUNNER_TEMP/ci-signing.jks"
+            printf '%s' "$NX_SIGN_STORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+            if ! test -s "$KEYSTORE_PATH"; then
+              rm -f "$KEYSTORE_PATH"
+              echo "::error::Decoded CI signing keystore ($KEYSTORE_PATH) is empty."
+              exit 1
+            fi
+            chmod 600 "$KEYSTORE_PATH"
+            echo "NX_SIGN_STORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "NX_SIGN_ALIAS=$NX_SIGN_ALIAS" >> "$GITHUB_ENV"
+            echo "NX_SIGN_PASS=$NX_SIGN_PASS" >> "$GITHUB_ENV"
+            echo "Using constant repository signing key ($NX_SIGN_ALIAS)."
+          fi
+
       - name: Build Standalone release APK (R8 minified & stripped)
         working-directory: android/app
         run: |
@@ -87,7 +119,12 @@ jobs:
           ./gradlew assembleRelease \
             -PnxGenericHost=true \
             -PnxPackStage="$RUNNER_TEMP/pack-stage/stage" \
+            -PnxVersionCode="${{ github.run_number }}" \
             --no-daemon
+
+      - name: Clean up temporary CI signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ci-signing.jks"
 
       - name: Stage APK artifact
         run: |
